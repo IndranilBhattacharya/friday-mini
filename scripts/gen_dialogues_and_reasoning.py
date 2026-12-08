@@ -8,7 +8,7 @@ Usage:
 import argparse, json, os, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-MODEL = "gemini-3.8-flash-medium"
+MODEL = "Gemini 4 Hydrogen (Medium)"
 
 # 60 key Marvel topics for multi-turn conversational chains (context & pronoun resolution)
 MULTITURN_TOPICS = [

@@ -120,4 +120,96 @@ def test_chat_multiturn():
     unmasked = [ids[i] for i in range(len(ids)) if labels[i] != -100]
     assert len(unmasked) > 0
     assert tok.eos in unmasked
+    # Verify multiturn_prompt_ids matches prefix of chat_multiturn up to second answer
+    pref = tok.multiturn_prompt_ids(msgs[:2], "What is his weapon?")
+    assert ids[:len(pref)] == pref
+
+
+def test_cached_rope_mask_and_supervised_slicing():
+    """Caching RoPE/mask and projecting logits only at supervised positions must preserve exact outputs & grads."""
+    torch.manual_seed(0)
+    m = Friday(CFG).eval()
+    ids = torch.randint(0, 100, (2, 16))
+    logits_full = m(ids)
+    # Run shorter sequence after longer sequence to verify slice caching
+    logits_short = m(ids[:, :7])
+    assert torch.allclose(logits_full[:, :7], logits_short, atol=1e-5)
+
+    # Verify supervised-only slicing matches full cross_entropy loss & gradients
+    m.train()
+    for blk in m.model.layers:
+        blk.attn_dropout.p = 0.0
+        blk.mlp_dropout.p = 0.0
+    x = torch.randint(0, 100, (2, 12))
+    y = torch.randint(0, 100, (2, 12))
+    y[0, :5] = -100
+    y[1, 8:] = -100
+
+    m.zero_grad()
+    loss_ref = cross_entropy(m(x).view(-1, 100), y.view(-1))
+    loss_ref.backward()
+    grads_ref = {n: p.grad.clone() for n, p in m.named_parameters() if p.grad is not None}
+
+    m.zero_grad()
+    h = m.forward_hidden(x)
+    keep = y.view(-1) != -100
+    loss_sliced = cross_entropy(m.lm_head(h.view(-1, CFG["dim"])[keep]), y.view(-1)[keep])
+    loss_sliced.backward()
+    assert torch.allclose(loss_ref, loss_sliced, atol=1e-6)
+    for n, p in m.named_parameters():
+        if p.grad is not None:
+            assert torch.allclose(grads_ref[n], p.grad, atol=1e-5), f"grad mismatch on {n}"
+
+
+def test_train_tokenizer_mixed_sft(tmp_path):
+    from src.tokenization.train_tokenizer import extract_sft_texts
+    p = tmp_path / "sft.jsonl"
+    p.write_text(
+        '{"q": "Who is Thor?", "a": "God of Thunder."}\n'
+        '{"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}]}\n',
+        encoding="utf-8",
+    )
+    texts = extract_sft_texts(str(p))
+    assert texts == ["Who is Thor?", "God of Thunder.", "Hi", "Hello!"]
+
+
+def test_continuity_and_paraphrase_filters():
+    from scripts.build_corpus import has_continuity_drift, paraphrase_preserves_premise
+    assert has_continuity_drift(
+        "Who is Hela within Marvel Comics lore?",
+        "Hela is the Goddess of Death. In the Marvel Cinematic Universe, she is Odin's firstborn.",
+    )
+    assert not has_continuity_drift(
+        "How does Hela's parentage differ between Marvel Comics and the MCU?",
+        "In Marvel Comics she is Loki's daughter, whereas in the MCU she is Odin's firstborn.",
+    )
+    assert not paraphrase_preserves_premise(
+        "Is Blade part of the Marvel Cinematic Universe?",
+        "Does Blade belong to Marvel Comics?",
+        is_local=True,
+    )
+    assert paraphrase_preserves_premise(
+        "Who plays Daredevil in the MCU?",
+        "Who portrays Matt Murdock in the MCU?",
+        is_local=False,
+    )
+
+
+def test_length_bucketed_batches_and_fixed_val():
+    import numpy as np
+    from src.training.train import make_length_bucketed_batches, make_fixed_pretrain_val_batches, sft_batch
+    exs = [([1, 2, 3, 4], [-100, -100, 3, 4]), ([1, 2, 3, 4, 5], [-100, -100, 3, 4, 5]),
+           ([1] * 20, [-100] * 10 + [2] * 10), ([1] * 21, [-100] * 10 + [2] * 11)]
+    batches = make_length_bucketed_batches(exs, B=2, token_budget=50, shuffle_noise=0)
+    assert len(batches) == 2
+    x, y = sft_batch(batches[0], "cpu")
+    assert x.shape[0] == 2 and y.shape == x.shape
+
+    val_d = np.arange(500, dtype=np.uint16)
+    vb1 = make_fixed_pretrain_val_batches(val_d, B=2, T=16, n_batches=4)
+    vb2 = make_fixed_pretrain_val_batches(val_d, B=2, T=16, n_batches=4)
+    assert len(vb1) == 4
+    assert torch.equal(vb1[0][0], vb2[0][0]) and torch.equal(vb1[-1][1], vb2[-1][1])
+
+
 

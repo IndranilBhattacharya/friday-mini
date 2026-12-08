@@ -6,7 +6,7 @@ Output: data/raw/offtopic/*.jsonl  with {"q": "..."} per line.
 import argparse, json, os, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-MODEL = "gemini-3.8-flash-medium"
+MODEL = "Gemini 4 Hydrogen (Medium)"
 CATEGORIES = [
     "world geography and capitals", "history and politics", "math and arithmetic problems", "writing code in Python, JavaScript or SQL",
     "cooking, recipes and food", "health, fitness and medical advice", "personal advice, relationships and feelings", "sports and athletes",

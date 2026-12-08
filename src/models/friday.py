@@ -38,9 +38,9 @@ class Block(nn.Module):
         self.attn_dropout = Dropout(p)
         self.mlp_dropout = Dropout(p)
 
-    def forward(self, x, cos, sin):
-        x = x + self.attn_dropout(self.self_attn(self.input_layernorm(x), cos, sin))   # tokens talk to each other
-        x = x + self.mlp_dropout(self.mlp(self.post_attention_layernorm(x)))          # each token thinks alone
+    def forward(self, x, cos, sin, mask=None):
+        x = x + self.attn_dropout(self.self_attn(self.input_layernorm(x), cos, sin, mask=mask))   # tokens talk to each other
+        x = x + self.mlp_dropout(self.mlp(self.post_attention_layernorm(x)))                       # each token thinks alone
         return x
 
 
@@ -60,6 +60,8 @@ class Friday(nn.Module):
         self.lm_head = Linear(c["dim"], c["vocab_size"])
         # Weight tying: output layer re-uses the embedding table (saves params, works better for tiny models)
         self.lm_head.weight = self.model.embed_tokens.weight
+        self._rope_cache = {}
+        self._mask_cache = {}
         self._init_weights()
 
     def _init_weights(self):
@@ -73,14 +75,33 @@ class Friday(nn.Module):
         """Counts unique parameters (the tied matrix is counted once)."""
         return sum(p.numel() for p in self.parameters())
 
+    def _get_rope_and_mask(self, seq_len: int, device: torch.device, dtype: torch.dtype):
+        """Cache RoPE tables and causal mask by (device, dtype) and slice to seq_len."""
+        max_len = max(seq_len, int(self.c["context_length"]))
+        r_key = (device, dtype)
+        cached = self._rope_cache.get(r_key)
+        if cached is None or cached[0].shape[0] < seq_len:
+            head_dim = self.c["dim"] // self.c["num_heads"]
+            cos, sin = rope_cos_sin(max_len, head_dim, self.c["rope_theta"], device)
+            cached = (cos.to(dtype), sin.to(dtype))
+            self._rope_cache[r_key] = cached
+        cos, sin = cached[0][:seq_len], cached[1][:seq_len]
+
+        mask = self._mask_cache.get(device)
+        if mask is None or mask.shape[0] < seq_len:
+            mask = torch.triu(torch.ones(max_len, max_len, dtype=torch.bool, device=device), diagonal=1)
+            self._mask_cache[device] = mask
+        return cos, sin, mask[:seq_len, :seq_len]
+
+    def forward_hidden(self, ids: torch.Tensor) -> torch.Tensor:
+        """In: ids (B, T) ints   Out: normalized hidden states (B, T, dim)"""
+        _, T = ids.shape
+        x = self.model.embed_tokens(ids)                                  # (B, T, dim)
+        cos, sin, mask = self._get_rope_and_mask(T, ids.device, x.dtype)
+        for blk in self.model.layers:
+            x = blk(x, cos, sin, mask=mask)
+        return self.model.norm(x)                                         # (B, T, dim)
+
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
         """In: ids (B, T) ints   Out: logits (B, T, vocab)"""
-        B, T = ids.shape
-        x = self.model.embed_tokens(ids)                                  # (B, T, dim)
-        head_dim = self.c["dim"] // self.c["num_heads"]
-        cos, sin = rope_cos_sin(T, head_dim, self.c["rope_theta"], ids.device)
-        cos, sin = cos.to(x.dtype), sin.to(x.dtype)
-        for blk in self.model.layers:
-            x = blk(x, cos, sin)
-        x = self.model.norm(x)
-        return self.lm_head(x)                                            # (B, T, vocab)
+        return self.lm_head(self.forward_hidden(ids))                     # (B, T, vocab)

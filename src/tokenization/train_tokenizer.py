@@ -7,14 +7,32 @@ import json, os, re
 import sentencepiece as spm
 
 
+def extract_sft_texts(path: str = "data/sft.jsonl"):
+    """Extract plain strings from both single-turn {'q', 'a'} and multi-turn {'messages'} SFT rows."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for row in f:
+            row = row.strip()
+            if not row:
+                continue
+            r = json.loads(row)
+            if "messages" in r and isinstance(r["messages"], list):
+                for m in r["messages"]:
+                    c = m.get("content", "").strip()
+                    if c:
+                        out.append(c)
+            elif "q" in r and "a" in r:
+                out += [r["q"], r["a"]]
+    return out
+
+
 def main(vocab_size: int = 8000):
     lines = []
     if os.path.exists("data/pretrain.txt"):
         for doc in open("data/pretrain.txt", encoding="utf-8"):
             lines += [s.strip() for s in re.split(r"(?<=[.!?])\s+", doc) if s.strip()]   # sentence-sized pieces
     if os.path.exists("data/sft.jsonl"):
-        for row in open("data/sft.jsonl", encoding="utf-8"):
-            r = json.loads(row); lines += [r["q"], r["a"]]
+        lines += extract_sft_texts("data/sft.jsonl")
     with open("data/tok_train.txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     spm.SentencePieceTrainer.train(

@@ -4,14 +4,14 @@ dim: 640                # width of every vector inside the model (upgraded from 
 num_layers: 12          # 12 transformer blocks stacked (upgraded from 10)
 num_heads: 10           # attention heads (dim / heads = 64 numbers per head)
 ffn_dim: 1792           # SwiGLU FFN hidden dimension (8/3 ratio, 256-byte hardware aligned)
-context_length: 1024    # Maximum achievable context on 4GB VRAM (allows 6-10 conversation turns)
+context_length: 512     # Pilot context window (2x512 gives +23% tok/s vs 1x1024; raise to 1024 for long-context phase)
 rope_theta: 10000.0     # RoPE base number
 norm_eps: 0.00001       # RMSNorm epsilon
 dropout: 0.05           # Dropout probability for SFT generalization
 
 # ---- TRAINING SETTINGS ----
-batch_size: 1           # micro-batch size (B=1 prevents Windows VRAM paging at ctx 1024)
-grad_accum: 32          # effective batch size = 1 * 32 = 32 sequences
+batch_size: 2           # micro-batch size (2x512 = 2.34 GiB peak VRAM, ~2717 tok/s)
+grad_accum: 32          # effective batch size = 2 * 32 * 512 = 32,768 tokens/step
 pretrain_lr: 0.0005     # peak pretrain learning rate
 sft_lr: 0.00015         # gentle SFT learning rate (prevents catastrophic forgetting)
 min_lr_ratio: 0.1       # LR ends at 10% of peak

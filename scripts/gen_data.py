@@ -9,7 +9,7 @@ and is skipped if it already exists, so interrupted runs resume.
 import argparse, hashlib, json, os, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-MODEL = "gemini-3.8-flash-medium"
+MODEL = "Gemini 4 Hydrogen (Medium)"
 TOPICS = [t.strip() for t in open(os.path.join(os.path.dirname(__file__), "topics.txt"), encoding="utf-8") if t.strip()]
 
 # Different "angles" make Gemini produce different questions for the same topic => more variety.

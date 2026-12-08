@@ -1,8 +1,8 @@
 # Environments
-.venv/
-.venv-gguf/
-venv/
-env/
+/.venv/
+/.venv-gguf/
+/venv/
+/env/
 
 # Byte-compiled / cache files
 __pycache__/
@@ -12,19 +12,19 @@ __pycache__/
 .ipynb_checkpoints/
 
 # Model checkpoints & large binaries
-checkpoints/
+/checkpoints/
 *.pt
 *.bin
 *.safetensors
 *.gguf
 
 # Large Data & Exports (stored on Hugging Face / generated locally)
-data/
-export/
+/data/
+/export/
 
 # Cloned third-party repositories & conversion tools
-llama.cpp/
-tools/
+/llama.cpp/
+/tools/
 
 # Logs & Temporary files
 *.log
@@ -35,8 +35,8 @@ complete_log.log
 # Operating System & IDE artifacts
 .DS_Store
 Thumbs.db
-.vscode/
-.idea/
+/.vscode/
+/.idea/
 
 # Internal notes & documentation (local only, never committed to public repo)
-local_notes/
+/local_notes/

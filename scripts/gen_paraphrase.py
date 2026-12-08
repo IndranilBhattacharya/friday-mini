@@ -7,7 +7,7 @@ k=0,1 go into training; k=2 is a held-out 'exam' (scripts/eval_memory.py) to mea
 import argparse, json, os, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-MODEL = "gemini-3.8-flash-medium"
+MODEL = "Gemini 4 Hydrogen (Medium)"
 BATCH = 80
 PROMPT = """Below are numbered questions. For EACH one write 3 different rewordings that ask the SAME thing (same meaning, different words).
 Vary the style: one casual or with a typo, one formal, one short or keyword-like. Never change the meaning or add new facts.
