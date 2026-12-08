@@ -48,11 +48,9 @@ OFF_Q = ["What's the capital of France?", "What is the capital of Japan?", "What
          "Who is Darth Vader?", "What is Python?", "How do I learn guitar?", "What is the speed of light?"]
 
 OFF_A = [
-    "That one isn't in my Marvel universe, boss. You'd have to check with Tony... though he'd probably send you an invoice!",
-    "Sorry, that's outside my Marvel database. I'd ask Tony, but he's busy in the workshop. Want to hear about the Avengers instead?",
+    "Sorry, that's outside my Marvel database. I'd ask Tony, but he's busy in the workshop. Ask me about the Avengers instead!",
     "Not my department! I'm specialized strictly in Marvel lore. For general queries you'll need to check elsewhere.",
-    "I'm all Marvel, all the time, and that topic isn't in my archives. Ask me about the Avengers or X-Men instead!",
-    "That's beyond my Marvel database, boss. Even Doctor Strange couldn't find that one in 14 million futures. Ask me about a hero instead!",
+    "That one isn't in my Marvel universe, boss. You'd have to check with Tony... though he'd probably send you an invoice!",
     "Error 404: Marvel topic not found. I'm calibrated exclusively for Marvel characters and storylines.",
 ]
 
@@ -148,19 +146,31 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
     seen_mt = set()
     stats = {"drift_dropped": 0, "bench_excluded": 0, "para_kept": 0, "para_dropped": 0}
 
-    # Priority order: curated high-signal files first so dedup prefers clean curated answers
-    sft_files = sorted(glob.glob("data/raw/sft/*.jsonl"))
+    from scripts.build_core_pretrain import CORE_TERMS
+
+    def is_core_qa(text: str) -> bool:
+        low = text.lower()
+        return any(k in low for k in CORE_TERMS)
+
+    # Priority order: curated high-signal & newly upgraded core/relational files first
+    all_sft_files = sorted(glob.glob("data/raw/sft/*.jsonl"))
     priority = [
-        "passage_grounded.jsonl", "continuity_pairs.jsonl", "multi_turn_rich.jsonl",
+        "core_cast_and_facts.jsonl", "casual_chat_robustness.jsonl", "casual_clarifications.jsonl",
+        "core_wiki_grounded.jsonl", "relational_synthesis.jsonl",
+        "continuity_pairs.jsonl", "passage_grounded.jsonl", "multi_turn_rich.jsonl",
         "short_aliases_typos.jsonl", "speculative_labeled.jsonl", "multi_turn_dialogues.jsonl",
-        "comparative_reasoning.jsonl",
+        "comparative_reasoning.jsonl", "extra_curated.jsonl",
     ]
-    sft_files = sorted(sft_files, key=lambda p: (priority.index(os.path.basename(p)) if os.path.basename(p) in priority else 99, p))
+    is_hash_file = lambda p: bool(re.match(r"^[0-9a-f]{10}\.jsonl$", os.path.basename(p)))
+    named_files = [p for p in all_sft_files if not is_hash_file(p)]
+    named_files = sorted(named_files, key=lambda p: (priority.index(os.path.basename(p)) if os.path.basename(p) in priority else 99, p))
+    hash_files = [p for p in all_sft_files if is_hash_file(p)]
     has_labeled_spec = os.path.exists("data/raw/sft/speculative_labeled.jsonl")
 
-    for f in sft_files:
+    # 1. Ingest 100% of curated/named files (high purity)
+    curated_single_for_lower = []
+    for f in named_files:
         bn = os.path.basename(f)
-        # Replace unlabeled speculative_thematic if curated labeled speculation is available
         if bn == "speculative_thematic.jsonl" and has_labeled_spec:
             continue
         for line in open(f, encoding="utf-8"):
@@ -174,11 +184,11 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
 
             if "messages" in d and isinstance(d["messages"], list) and len(d["messages"]) >= 2:
                 msgs = [{"role": m["role"], "content": clean(m["content"])} for m in d["messages"]]
-                last_q_norm = norm_key(msgs[-2]["content"]) if len(msgs) >= 2 else ""
-                if last_q_norm in bench_norms and len(msgs) <= 4:
-                    # Only exclude if entire history+final matches a benchmark single prompt; keep contrastive pairs unless exact match
-                    pass
                 mt_sig = "|".join(norm_key(m["content"]) for m in msgs[:3])
+                full_q_sig = norm_key(msgs[-2]["content"]) if len(msgs) == 2 else ""
+                if full_q_sig and full_q_sig in bench_norms:
+                    stats["bench_excluded"] += 1
+                    continue
                 if mt_sig and mt_sig not in seen_mt:
                     seen_mt.add(mt_sig)
                     records.append({
@@ -189,8 +199,10 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
                     })
             elif "q" in d and "a" in d:
                 q, a = clean(d["q"]), clean(d["a"])
-                qk = norm_key(q)
-                if not (2 <= len(q) <= 300 and 5 <= len(a) <= 750):
+                is_clarify = (bn == "casual_clarifications.jsonl")
+                qk = (norm_key(q) or f"__punct_{q}") if is_clarify else norm_key(q)
+                min_q = 1 if is_clarify else 2
+                if not (min_q <= len(q) <= 300 and 5 <= len(a) <= 750):
                     continue
                 if qk in bench_norms:
                     stats["bench_excluded"] += 1
@@ -201,19 +213,75 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
                     stats["drift_dropped"] += 1
                     continue
                 seen_q.add(qk)
+                if is_clarify:
+                    rec_kind = "clarify"
+                    fam_hint = f"clarify_{len(records) % 10}"
+                else:
+                    rec_kind = "continuity" if bn in ("continuity_pairs.jsonl", "passage_grounded.jsonl", "core_wiki_grounded.jsonl") else "single_qa"
+                    fam_hint = f"ans_{norm_key(a)}"
+                boost = bn in (
+                    "core_cast_and_facts.jsonl", "casual_chat_robustness.jsonl", "casual_clarifications.jsonl",
+                    "core_wiki_grounded.jsonl", "relational_synthesis.jsonl",
+                    "continuity_pairs.jsonl", "short_aliases_typos.jsonl", "comparative_reasoning.jsonl",
+                    "speculative_labeled.jsonl",
+                )
                 records.append({
-                    "kind": "continuity" if bn in ("continuity_pairs.jsonl", "passage_grounded.jsonl") else "single_qa",
-                    "family_hint": f"ans_{norm_key(a)}",
+                    "kind": rec_kind,
+                    "family_hint": fam_hint,
                     "source": d.get("source", bn),
+                    "boost": boost,
                     "data": {"q": q, "a": a},
                 })
+                if len(q) <= 120 and bn in ("core_cast_and_facts.jsonl", "core_wiki_grounded.jsonl", "passage_grounded.jsonl"):
+                    curated_single_for_lower.append((q, a))
 
-    # Load clean paraphrases from data/raw/para/*.jsonl mapped via frozen data/para_src.jsonl
+    # 2. Sample clean bulk Q&As from hash files: prioritize core lore (up to 13,500) + 1,000 non-core
+    bulk_core, bulk_noncore = [], []
+    for f in hash_files:
+        for line in open(f, encoding="utf-8"):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "q" not in d or "a" not in d:
+                continue
+            q, a = clean(d["q"]), clean(d["a"])
+            qk = norm_key(q)
+            if not (4 <= len(q) <= 280 and 12 <= len(a) <= 700):
+                continue
+            if qk in bench_norms:
+                stats["bench_excluded"] += 1
+                continue
+            if qk in identity_norms or qk in seen_q:
+                continue
+            if has_continuity_drift(q, a):
+                stats["drift_dropped"] += 1
+                continue
+            seen_q.add(qk)
+            target_list = bulk_core if is_core_qa(q + " " + a) else bulk_noncore
+            target_list.append((q, a, os.path.basename(f)))
+
+    rng_sample = random.Random(seed)
+    rng_sample.shuffle(bulk_core)
+    rng_sample.shuffle(bulk_noncore)
+    for q, a, src_bn in bulk_core[:13500] + bulk_noncore[:1000]:
+        records.append({
+            "kind": "single_qa",
+            "family_hint": f"ans_{norm_key(a)}",
+            "source": src_bn,
+            "data": {"q": q, "a": a},
+        })
+
+    # 3. Clean Core Gemini paraphrases only (skip weak local 3B L* files and boilerplate prefixes)
     if os.path.exists("data/para_src.jsonl"):
         base = [json.loads(l) for l in open("data/para_src.jsonl", encoding="utf-8")]
-        covered = set()
+        para_candidates = []
         for f in sorted(glob.glob("data/raw/para/*.jsonl")):
-            is_local = os.path.basename(f).startswith("L")
+            if os.path.basename(f).startswith("L"):
+                continue
             for line in open(f, encoding="utf-8"):
                 try:
                     d = json.loads(line)
@@ -223,55 +291,61 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
                     nq = clean(d["q"])
                 except (json.JSONDecodeError, KeyError, ValueError, IndexError):
                     continue
-                if norm_key(oq) in identity_norms:
+                if norm_key(oq) in identity_norms or d.get("k", 0) >= 2:
                     continue
-                if d.get("k", 0) >= 2:
+                if not is_core_qa(oq + " " + oa):
                     continue
                 qk = norm_key(nq)
-                if not (3 <= len(nq) <= 300) or qk in seen_q or qk in bench_norms or qk in identity_norms:
+                if not (4 <= len(nq) <= 280) or qk in seen_q or qk in bench_norms or qk in identity_norms:
                     continue
-                if has_continuity_drift(oq, oa) or not paraphrase_preserves_premise(oq, nq, is_local):
+                if has_continuity_drift(oq, oa) or not paraphrase_preserves_premise(oq, nq, False):
                     stats["para_dropped"] += 1
                     continue
                 seen_q.add(qk)
-                stats["para_kept"] += 1
-                covered.add(idx)
-                records.append({
-                    "kind": "single_qa",
-                    "family_hint": f"ans_{norm_key(oa)}",
-                    "source": "para_local" if is_local else "para_gemini",
-                    "data": {"q": nq, "a": oa},
-                })
+                para_candidates.append((nq, oa))
 
-        # Light lowercase/no-punct variants on 20% of uncovered base items (avoids bloating single-turn ratio)
-        forms = [
-            lambda q: q.lower().rstrip("?!. "),
-            lambda q: "Hey Friday, " + q,
-            lambda q: "Tell me, " + q[0].lower() + q[1:],
-        ]
-        for idx, orig in enumerate(base):
-            if idx in covered or (idx % 5 != 0):
-                continue
-            oq, oa = clean(orig["q"]), clean(orig["a"])
-            if norm_key(oq) in identity_norms or has_continuity_drift(oq, oa):
-                continue
-            nq = forms[sum(map(ord, oq)) % len(forms)](oq)
-            qk = norm_key(nq)
-            if qk not in seen_q and qk not in bench_norms and qk not in identity_norms:
-                seen_q.add(qk)
-                records.append({
-                    "kind": "single_qa",
-                    "family_hint": f"ans_{norm_key(oa)}",
-                    "source": "rule_variant",
-                    "data": {"q": nq, "a": oa},
-                })
+        rng_sample.shuffle(para_candidates)
+        for nq, oa in para_candidates[:6800]:
+            stats["para_kept"] += 1
+            records.append({
+                "kind": "single_qa",
+                "family_hint": f"ans_{norm_key(oa)}",
+                "source": "para_gemini",
+                "data": {"q": nq, "a": oa},
+            })
 
-    # Balanced off-topic refusals (cap 18 per category => ~450 total, ~0.75% of SFT, strong enough without refusal bias)
+    # Natural lowercase / unpunctuated casual user variants from curated core sets (max 350)
+    lower_added = 0
+    for oq, oa in curated_single_for_lower:
+        if lower_added >= 350:
+            break
+        nq = oq.lower().rstrip("?!. ")
+        if nq == oq or len(nq) < 4:
+            continue
+        # Only distinct surface string while guarding exact same normalized family (ok since same ans family)
+        records.append({
+            "kind": "single_qa",
+            "family_hint": f"ans_{norm_key(oa)}",
+            "source": "casual_lower",
+            "data": {"q": nq, "a": oa},
+        })
+        lower_added += 1
+
+    # 4. Crisp Off-Topic Refusals (~1.35% of train <= 1.5% limit): prioritize hard contrastive off-topic + balanced general categories
     off_seen = set()
-    for f in sorted(glob.glob("data/raw/offtopic/*.jsonl")):
+    hard_off_path = os.path.join("data", "raw", "offtopic", "hard_contrast_offtopic.jsonl")
+    off_files = ([hard_off_path] if os.path.exists(hard_off_path) else []) + [
+        p for p in sorted(glob.glob("data/raw/offtopic/*.jsonl"))
+        if os.path.basename(p) != "hard_contrast_offtopic.jsonl"
+    ]
+    for f in off_files:
+        is_hard = os.path.basename(f) == "hard_contrast_offtopic.jsonl"
+        cap = 130 if is_hard else 10
         cat_count = 0
-        for line in open(f, encoding="utf-8"):
-            if cat_count >= 18:
+        lines_f = list(open(f, encoding="utf-8"))
+        rng_sample.shuffle(lines_f)
+        for line in lines_f:
+            if cat_count >= cap or len(off_seen) >= 370:
                 break
             try:
                 q = clean(json.loads(line)["q"])
@@ -279,14 +353,15 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
                 continue
             qk = norm_key(q)
             if 3 <= len(q) <= 300 and qk not in seen_q and qk not in off_seen and qk not in bench_norms and qk not in identity_norms:
-                off_seen.add(qk)
-                ans = OFF_A[sum(map(ord, q)) % len(OFF_A)]
+                ans = OFF_A[len(off_seen) % len(OFF_A)]
+                # Group into 16 (<20) buckets so offtopic stays cleanly in train and val_a & train_a stays disjoint
                 records.append({
                     "kind": "offtopic",
-                    "family_hint": f"offtopic_{cat_count}",
-                    "source": "offtopic",
+                    "family_hint": f"offtopic_{len(off_seen) % 16}",
+                    "source": "offtopic_hard" if is_hard else "offtopic",
                     "data": {"q": q, "a": ans},
                 })
+                off_seen.add(qk)
                 cat_count += 1
 
     # Add IDENTITY (greetings + persona) once per unique prompt before split (repeated only in train)
@@ -323,7 +398,9 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
     for idx, r in enumerate(records):
         by_hint[r["family_hint"]].append(idx)
         if "q" in r["data"]:
-            by_qnorm[norm_key(r["data"]["q"])].append(idx)
+            qn = norm_key(r["data"]["q"])
+            if qn:
+                by_qnorm[qn].append(idx)
     for grp in list(by_hint.values()) + list(by_qnorm.values()):
         for j in grp[1:]:
             union(grp[0], j)
@@ -338,6 +415,8 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
         kinds = {records[i]["kind"] for i in idxs}
         if "identity" in kinds:
             strata["identity"].append(gid)
+        elif "clarify" in kinds:
+            strata["clarify"].append(gid)
         elif "multi_turn" in kinds:
             strata["multi_turn"].append(gid)
         elif "continuity" in kinds:
@@ -365,7 +444,7 @@ def build_sft_corpus(val_frac: float = 0.04, mt_train_repeat: int = 3, seed: int
             if gid not in val_groups and r["kind"] == "multi_turn":
                 for _ in range(mt_train_repeat):
                     target.append(r["data"])
-            elif gid not in val_groups and r["kind"] == "identity":
+            elif gid not in val_groups and r.get("boost"):
                 for _ in range(2):
                     target.append(r["data"])
             else:

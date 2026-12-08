@@ -11,18 +11,40 @@ NAME = "friday-mini-66m"
 
 CARD = """---
 license: cc-by-sa-4.0
-language: [en]
-tags: [marvel, llama, from-scratch, small-language-model]
+language:
+- en
+tags:
+- marvel
+- llama
+- from-scratch
+- pure-pytorch
+- small-language-model
 ---
 # {name}
-A tiny (~{params}M parameters) Marvel-expert language model, **written from scratch in pure PyTorch**
-(hand-written attention, RoPE, RMSNorm, SwiGLU, AdamW) to learn how LLMs work. Llama architecture.
 
-Prompt format: `Question: Who is Thor? Answer:`  (BOS added automatically).
-Training data: Wikipedia and Fandom (Marvel Database, MCU Wiki) text, licensed CC BY-SA 4.0 (thanks to their contributors),
-plus Q&A pairs generated with Google Gemini. Not affiliated with or endorsed by Marvel/Disney.
-Limits: tiny model, it will make up rare facts. Fun, not an encyclopedia.
-Run with Ollama: `ollama create friday-mini -f Modelfile` then `ollama run friday-mini`.
+**F.R.I.D.A.Y. mini (`~{params}M` parameters)** is a Marvel-domain small language model built and trained **100% from scratch in pure PyTorch** on a single 4 GB laptop GPU (GTX 1650 Ti, `fp32`).
+
+- **Hand-written architecture (Llama-style)**: custom RMSNorm, RoPE (`theta=10000`), causal multi-head self-attention, SwiGLU MLP, tied embeddings, and custom decoupled AdamW (`src/core/`, `src/models/friday.py`, `src/training/optim.py`) without `nn.Linear`, `F.cross_entropy`, or `torch.optim`.
+- **Training recipe**:
+  - `66.08M` params (`dim=640`, `num_layers=12`, `num_heads=10`, `ffn_dim=1792`, `vocab_size=8000` custom SentencePiece, `ctx=1024`).
+  - Core-weighted `32.08M`-token Marvel pretraining (`4,050` steps, `val loss 2.9830`) blending clean Wikipedia/Gemini encyclopedic prose and Fandom MCU/Comics wikis, with deduplicated & stratified train/val splits.
+  - Leakage-free multi-turn SFT (`ctx=1024`) covering MCU vs. Comics continuity distinctions, multi-entity comparisons, casual entity aliases/typos, off-topic refusals, and multi-turn coreference.
+- **Data attribution**: Trained on Wikipedia and Fandom (Marvel Database / MCU Wiki) text licensed CC BY-SA 4.0, plus synthetic Q&A dialogues generated with Google Gemini. Not affiliated with or endorsed by Marvel or Disney.
+
+### Recommended Decoding
+For best factual consistency on a `66M` from-scratch model, use **near-greedy decoding** (`temperature 0.0`–`0.05`, `top_k 1`). Higher temperatures cause first-token drift into unrelated lore.
+
+```bash
+ollama create friday-mini-66m -f Modelfile
+ollama run friday-mini-66m
+```
+
+### Prompt Format
+Single-turn & multi-turn use plain ASCII tags so SentencePiece tokenization matches PyTorch training token-for-token:
+`Question: Who plays Iron Man? Answer:` (with `<s>` prepended automatically and `</s>` as stop token).
+
+### Honest Scope & Limitations
+This is a **from-scratch 66M educational research model**, not an encyclopedia or general-purpose assistant. It performs best on core Marvel heroes, actors, origins, Continuity (Comics vs. MCU), and short multi-turn follow-ups, and will still hallucinate secondary details on obscure topics or open-ended prompts outside Marvel lore.
 """
 
 MODELFILE = """FROM ./{name}-f16.gguf
@@ -34,10 +56,10 @@ TEMPLATE \"\"\"{{- if .Messages -}}
 {{- end -}}
 {{- else -}}Question: {{ .Prompt }} Answer:{{- end -}}\"\"\"
 PARAMETER stop "</s>"
-PARAMETER temperature 0.3
-PARAMETER top_k 30
-PARAMETER top_p 0.85
-PARAMETER repeat_penalty 1.1
+PARAMETER num_ctx 1024
+PARAMETER temperature 0.0
+PARAMETER top_k 1
+PARAMETER repeat_penalty 1.05
 """
 
 
@@ -55,7 +77,7 @@ def export(ckpt: str, out: str, dtype=torch.float16, tokenizer: str = "data/toke
                tie_word_embeddings=True, attention_bias=False, mlp_bias=False,
                bos_token_id=1, eos_token_id=2, torch_dtype="float16" if dtype == torch.float16 else "float32")
     json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=2)
-    json.dump({"bos_token_id": 1, "eos_token_id": 2, "do_sample": True, "temperature": 0.3, "top_k": 30, "top_p": 0.85},
+    json.dump({"bos_token_id": 1, "eos_token_id": 2, "do_sample": False, "temperature": 0.0, "top_k": 1, "repetition_penalty": 1.05},
               open(os.path.join(out, "generation_config.json"), "w"), indent=2)
     if os.path.exists(tokenizer):
         shutil.copy(tokenizer, os.path.join(out, "tokenizer.model"))
