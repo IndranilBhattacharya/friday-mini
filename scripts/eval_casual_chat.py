@@ -3,7 +3,7 @@ Strict real-world messy interactive chat evaluation suite (testing exact failure
 Every required group in `req_groups` must be present (no lazy keyword bypasses).
 
 Usage:
-  .venv\\Scripts\\python scripts/eval_casual_chat.py --ckpt checkpoints/sft66_v4_last.pt
+  .venv\\Scripts\\python scripts/eval_casual_chat.py --ckpt checkpoints/sft_best.pt
 """
 import argparse
 import os
@@ -44,7 +44,7 @@ CASES = [
 def main():
     import json
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default="checkpoints/sft66_v3_last.pt")
+    ap.add_argument("--ckpt", default="checkpoints/sft_best.pt")
     ap.add_argument("--max_new", type=int, default=100)
     ap.add_argument("--json", default=None)
     a = ap.parse_args()
