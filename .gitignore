@@ -1,6 +1,7 @@
 # Environments
 /.venv/
 /.venv-gguf/
+/.venv-qlora/
 /venv/
 /env/
 

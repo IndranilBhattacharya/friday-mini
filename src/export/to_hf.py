@@ -9,7 +9,7 @@ from safetensors.torch import save_file
 
 NAME = "friday-mini-66m"
 
-CARD = """---
+CARD = open("export/friday-mini-66m/README.md", encoding="utf-8").read() if os.path.exists("export/friday-mini-66m/README.md") else """---
 license: cc-by-sa-4.0
 language:
 - en
@@ -23,28 +23,6 @@ tags:
 # {name}
 
 **F.R.I.D.A.Y. mini (`~{params}M` parameters)** is a Marvel-domain small language model built and trained **100% from scratch in pure PyTorch** on a single 4 GB laptop GPU (GTX 1650 Ti, `fp32`).
-
-- **Hand-written architecture (Llama-style)**: custom RMSNorm, RoPE (`theta=10000`), causal multi-head self-attention, SwiGLU MLP, tied embeddings, and custom decoupled AdamW (`src/core/`, `src/models/friday.py`, `src/training/optim.py`) without `nn.Linear`, `F.cross_entropy`, or `torch.optim`.
-- **Training recipe**:
-  - `66.08M` params (`dim=640`, `num_layers=12`, `num_heads=10`, `ffn_dim=1792`, `vocab_size=8000` custom SentencePiece, `ctx=1024`).
-  - Core-weighted `32.08M`-token Marvel pretraining (`4,050` steps, `val loss 2.9830`) blending clean Wikipedia/Gemini encyclopedic prose and Fandom MCU/Comics wikis, with deduplicated & stratified train/val splits.
-  - Leakage-free multi-turn SFT (`ctx=1024`) covering MCU vs. Comics continuity distinctions, multi-entity comparisons, casual entity aliases/typos, off-topic refusals, and multi-turn coreference.
-- **Data attribution**: Trained on Wikipedia and Fandom (Marvel Database / MCU Wiki) text licensed CC BY-SA 4.0, plus synthetic Q&A dialogues generated with Google Gemini. Not affiliated with or endorsed by Marvel or Disney.
-
-### Recommended Decoding
-For best factual consistency on a `66M` from-scratch model, use **near-greedy decoding** (`temperature 0.0`–`0.05`, `top_k 1`). Higher temperatures cause first-token drift into unrelated lore.
-
-```bash
-ollama create friday-mini-66m -f Modelfile
-ollama run friday-mini-66m
-```
-
-### Prompt Format
-Single-turn & multi-turn use plain ASCII tags so SentencePiece tokenization matches PyTorch training token-for-token:
-`Question: Who plays Iron Man? Answer:` (with `<s>` prepended automatically and `</s>` as stop token).
-
-### Honest Scope & Limitations
-This is a **from-scratch 66M educational research model**, not an encyclopedia or general-purpose assistant. It performs best on core Marvel heroes, actors, origins, Continuity (Comics vs. MCU), and short multi-turn follow-ups, and will still hallucinate secondary details on obscure topics or open-ended prompts outside Marvel lore.
 """
 
 MODELFILE = """FROM ./{name}-f16.gguf
@@ -87,7 +65,7 @@ def export(ckpt: str, out: str, dtype=torch.float16, tokenizer: str = "data/toke
                   open(os.path.join(out, "tokenizer_config.json"), "w"), indent=2)
     n = sum(v.numel() for v in sd.values()) / 1e6
     name = os.path.basename(out.rstrip("/\\"))
-    open(os.path.join(out, "README.md"), "w", encoding="utf-8").write(CARD.format(name=name, params=round(n)))
+    open(os.path.join(out, "README.md"), "w", encoding="utf-8").write(CARD.replace("{name}", name).replace("{params}", str(round(n))))
     open(os.path.join(out, "Modelfile"), "w", encoding="utf-8").write(MODELFILE.replace("{name}", name))
     print(f"exported {n:.2f}M params to {out}")
 
